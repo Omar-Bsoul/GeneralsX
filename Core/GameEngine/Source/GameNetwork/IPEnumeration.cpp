@@ -116,11 +116,23 @@ EnumeratedIP * IPEnumeration::getAddresses()
 			// GeneralsX @bugfix BenderAI 31/03/2026 Use ntohl to convert from network byte order before extracting octets;
 			// reading s_addr byte-by-byte on little-endian platforms reverses the IPv4 octets.
 			const UnsignedInt hostAddr = ntohl(addr->sin_addr.s_addr);
+
+			// GeneralsX @bugfix #86 Capture the interface netmask (host byte order) so LAN
+			// discovery can target this subnet's directed broadcast (ip | ~netmask) instead
+			// of the global 255.255.255.255, which routers/virtual NICs often drop or misroute.
+			UnsignedInt hostNetmask = 0;
+			if (ifa->ifa_netmask != nullptr && ifa->ifa_netmask->sa_family == AF_INET)
+			{
+				const sockaddr_in *mask = reinterpret_cast<const sockaddr_in *>(ifa->ifa_netmask);
+				hostNetmask = ntohl(mask->sin_addr.s_addr);
+			}
+
 			addNewIP(
 				(UnsignedByte)((hostAddr >> 24) & 0xFF),
 				(UnsignedByte)((hostAddr >> 16) & 0xFF),
 				(UnsignedByte)((hostAddr >> 8) & 0xFF),
-				(UnsignedByte)(hostAddr & 0xFF));
+				(UnsignedByte)(hostAddr & 0xFF),
+				hostNetmask);
 		}
 		freeifaddrs(ifaddr);
 
@@ -174,7 +186,7 @@ EnumeratedIP * IPEnumeration::getAddresses()
 	return m_IPlist;
 }
 
-void IPEnumeration::addNewIP( UnsignedByte a, UnsignedByte b, UnsignedByte c, UnsignedByte d )
+void IPEnumeration::addNewIP( UnsignedByte a, UnsignedByte b, UnsignedByte c, UnsignedByte d, UnsignedInt netmask /* = 0 */ )
 {
 	UnsignedInt ip = AssembleIp(a, b, c, d);
 	for (EnumeratedIP *current = m_IPlist; current != nullptr; current = current->getNext())
@@ -193,7 +205,22 @@ void IPEnumeration::addNewIP( UnsignedByte a, UnsignedByte b, UnsignedByte c, Un
 	newIP->setIPstring(str);
 	newIP->setIP(ip);
 
-	DEBUG_LOG(("IP: 0x%8.8X (%s)", ip, str.str()));
+	// GeneralsX @bugfix #86 Derive the subnet-directed broadcast for this interface.
+	// ip and netmask are both in host byte order, so the broadcast is simply
+	// (ip | ~netmask), also in host byte order. When the netmask is unknown (0, e.g. the
+	// Win32 hostname fallback path) leave the directed broadcast at its INADDR_BROADCAST
+	// default so discovery does not regress.
+	if (netmask != 0)
+	{
+		const UnsignedInt directedBroadcast = ip | (~netmask);
+		newIP->setNetmask(netmask);
+		newIP->setDirectedBroadcast(directedBroadcast);
+		DEBUG_LOG(("IP: 0x%8.8X (%s) netmask 0x%8.8X directed-bcast 0x%8.8X", ip, str.str(), netmask, directedBroadcast));
+	}
+	else
+	{
+		DEBUG_LOG(("IP: 0x%8.8X (%s)", ip, str.str()));
+	}
 
 	// Add the IP to the list in ascending order
 	if (!m_IPlist)
