@@ -37,19 +37,38 @@ class EnumeratedIP : public MemoryPoolObject
 {
 	MEMORY_POOL_GLUE_WITH_USERLOOKUP_CREATE(EnumeratedIP, "EnumeratedIP")
 public:
-	EnumeratedIP() { m_IPstring = ""; m_next = nullptr; m_IP = 0; }
+	// GeneralsX @bugfix #86 Track the interface netmask so LAN discovery can use a
+	// subnet-directed broadcast instead of the global 255.255.255.255 broadcast.
+	// All addresses here (m_IP, m_netmask, m_directedBroadcast) are stored in HOST
+	// byte order, matching AssembleIp() and the host-byte-order convention used by
+	// Transport/UDP. The directed broadcast defaults to INADDR_BROADCAST so that when
+	// no netmask is known (e.g. Win32 hostname path) behavior does not regress.
+	EnumeratedIP()
+	{
+		m_IPstring = "";
+		m_next = nullptr;
+		m_IP = 0;
+		m_netmask = 0;
+		m_directedBroadcast = INADDR_BROADCAST;
+	}
 
 	// Access functions
 	AsciiString getIPstring() { return m_IPstring; }
 	void setIPstring( AsciiString name ) { m_IPstring = name; }
 	UnsignedInt getIP() { return m_IP; }
 	void setIP( UnsignedInt IP ) { m_IP = IP; }
+	UnsignedInt getNetmask() { return m_netmask; }
+	void setNetmask( UnsignedInt netmask ) { m_netmask = netmask; }
+	UnsignedInt getDirectedBroadcast() { return m_directedBroadcast; }
+	void setDirectedBroadcast( UnsignedInt directedBroadcast ) { m_directedBroadcast = directedBroadcast; }
 	EnumeratedIP *getNext() { return m_next; }
 	void setNext( EnumeratedIP *next ) { m_next = next; }
 
 protected:
 	AsciiString m_IPstring;
 	UnsignedInt m_IP;
+	UnsignedInt m_netmask;			///< Interface subnet mask (host byte order), 0 if unknown
+	UnsignedInt m_directedBroadcast;	///< Subnet-directed broadcast (host byte order); INADDR_BROADCAST if unknown
 	EnumeratedIP *m_next;
 };
 EMPTY_DTOR(EnumeratedIP)
@@ -70,7 +89,9 @@ public:
 	AsciiString getMachineName();			///< Return the Network Neighborhood machine name
 
 protected:
-	void addNewIP( UnsignedByte a, UnsignedByte b, UnsignedByte c, UnsignedByte d );
+	// GeneralsX @bugfix #86 netmask is in host byte order (0 == unknown). When known, the
+	// per-interface subnet-directed broadcast is derived and stored on the EnumeratedIP.
+	void addNewIP( UnsignedByte a, UnsignedByte b, UnsignedByte c, UnsignedByte d, UnsignedInt netmask = 0 );
 
 	EnumeratedIP *m_IPlist;
 	Bool m_isWinsockInitialized;

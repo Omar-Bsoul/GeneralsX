@@ -31,6 +31,7 @@
 #include "Common/Registry.h"
 #include "GameNetwork/LANAPI.h"
 #include "GameNetwork/networkutil.h"
+#include "GameNetwork/IPEnumeration.h"
 #include "Common/GlobalData.h"
 #include "Common/RandomValue.h"
 #include "GameClient/GameText.h"
@@ -1269,10 +1270,65 @@ void LANAPI::addPlayer( LANPlayer *player )
 	}
 }
 
+// GeneralsX @bugfix #86 An IP (host byte order) is on a private LAN range if it falls in
+// 10.0.0.0/8, 172.16.0.0/12 or 192.168.0.0/16. We prefer such interfaces when picking the
+// NIC to broadcast discovery on, so that a Docker/VPN/virtual NIC's subnet broadcast is not
+// chosen over the real LAN.
+static Bool isPrivateLanIP(UnsignedInt hostIP)
+{
+	const UnsignedInt a = (hostIP >> 24) & 0xFF;
+	const UnsignedInt b = (hostIP >> 16) & 0xFF;
+	if (a == 10)
+		return TRUE;
+	if (a == 192 && b == 168)
+		return TRUE;
+	if (a == 172 && b >= 16 && b <= 31)
+		return TRUE;
+	return FALSE;
+}
+
 Bool LANAPI::SetLocalIP( UnsignedInt localIP )
 {
 	Bool retval = TRUE;
 	m_localIP = localIP;
+
+	// GeneralsX @bugfix #86 Compute the discovery broadcast target from the interface that
+	// actually backs the selected local IP. A subnet-directed broadcast (ip | ~netmask)
+	// reaches LAN peers reliably, whereas the global 255.255.255.255 is frequently dropped by
+	// routers or routed onto the wrong (Docker/VPN/virtual) NIC. Fall back to INADDR_BROADCAST
+	// only when no matching interface/netmask is known, so behavior never regresses.
+	m_broadcastAddr = INADDR_BROADCAST;
+	{
+		IPEnumeration ipEnum;
+		EnumeratedIP *exactMatch = nullptr;
+		EnumeratedIP *privateFallback = nullptr;
+		for (EnumeratedIP *ip = ipEnum.getAddresses(); ip != nullptr; ip = ip->getNext())
+		{
+			if (ip->getIP() == m_localIP)
+			{
+				exactMatch = ip;
+				break;
+			}
+			// Remember the first real private-LAN interface in case the selected IP has no
+			// usable subnet info (e.g. came from m_defaultIP with no enumerated netmask).
+			if (privateFallback == nullptr && isPrivateLanIP(ip->getIP()) && ip->getDirectedBroadcast() != INADDR_BROADCAST)
+			{
+				privateFallback = ip;
+			}
+		}
+
+		if (exactMatch != nullptr && exactMatch->getDirectedBroadcast() != INADDR_BROADCAST)
+		{
+			m_broadcastAddr = exactMatch->getDirectedBroadcast();
+		}
+		else if (privateFallback != nullptr)
+		{
+			m_broadcastAddr = privateFallback->getDirectedBroadcast();
+		}
+
+		DEBUG_LOG(("LANAPI::SetLocalIP - local IP %d.%d.%d.%d, discovery broadcast %d.%d.%d.%d",
+			PRINTF_IP_AS_4_INTS(m_localIP), PRINTF_IP_AS_4_INTS(m_broadcastAddr)));
+	}
 
 	m_transport->reset();
 	retval = m_transport->init(m_localIP, lobbyPort);
