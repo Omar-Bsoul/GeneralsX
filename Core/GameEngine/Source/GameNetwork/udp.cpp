@@ -34,6 +34,12 @@
 #include "Common/GameEngine.h"
 //#include "GameNetwork/NetworkInterface.h"
 #include "GameNetwork/udp.h"
+#include "GameNetwork/NetworkDefs.h"	// for PRINTF_IP_AS_4_INTS
+
+#ifndef _WIN32
+#include <errno.h>		// for errno
+#include <string.h>		// for strerror
+#endif
 
 
 //-------------------------------------------------------------------------
@@ -159,7 +165,17 @@ Int UDP::Bind(UnsignedInt IP,UnsignedShort Port)
     fd=-1;
   #endif
   if (fd==-1)
+  {
+    #ifdef _WIN32
+		m_lastError = WSAGetLastError();
+		DEBUG_LOG(("UDP::Bind - socket() failed for %d.%d.%d.%d:%d - WSA error is %s",
+			PRINTF_IP_AS_4_INTS(ntohl(IP)), ntohs(Port), GetWSAErrorString(m_lastError).str()));
+    #else
+		DEBUG_LOG(("UDP::Bind - socket() failed for %d.%d.%d.%d:%d - errno %d (%s)",
+			PRINTF_IP_AS_4_INTS(ntohl(IP)), ntohs(Port), errno, strerror(errno)));
+    #endif
     return(UNKNOWN);
+  }
 
   retval=bind(fd,(struct sockaddr *)&addr,sizeof(addr));
 
@@ -174,8 +190,18 @@ Int UDP::Bind(UnsignedInt IP,UnsignedShort Port)
   {
     status=GetStatus();
     //CERR("Bind failure (" << status << ") IP " << IP << " PORT " << Port )
+    #ifdef _WIN32
+		DEBUG_LOG(("UDP::Bind - bind() failed for %d.%d.%d.%d:%d (status %d) - WSA error is %s",
+			PRINTF_IP_AS_4_INTS(ntohl(IP)), ntohs(Port), status, GetWSAErrorString(m_lastError).str()));
+    #else
+		DEBUG_LOG(("UDP::Bind - bind() failed for %d.%d.%d.%d:%d (status %d) - errno %d (%s)",
+			PRINTF_IP_AS_4_INTS(ntohl(IP)), ntohs(Port), status, errno, strerror(errno)));
+    #endif
     return(status);
   }
+
+  DEBUG_LOG(("UDP::Bind - bound socket to %d.%d.%d.%d:%d",
+		PRINTF_IP_AS_4_INTS(ntohl(IP)), ntohs(Port)));
 
 // GeneralsX @bugfix BenderAI 13/02/2026 Use socklen_t for POSIX socket functions (fighter19 pattern)
 socklen_t namelen=sizeof(addr);
@@ -250,6 +276,12 @@ Int UDP::Write(const unsigned char *msg,UnsignedInt len,UnsignedInt IP,UnsignedS
 #endif
 		DEBUG_ASSERTLOG(errCount++ > 100, ("UDP::Write() - WSA error is %s", GetWSAErrorString(WSAGetLastError()).str()));
 	}
+  #else  // UNIX
+  if (retval < 0)
+	{
+		DEBUG_LOG(("UDP::Write() - sendto() to %d.%d.%d.%d:%d failed - errno %d (%s)",
+			PRINTF_IP_AS_4_INTS(IP), port, errno, strerror(errno)));
+	}
   #endif
 
   return(retval);
@@ -280,6 +312,20 @@ Int UDP::Read(unsigned char *msg,UnsignedInt len,sockaddr_in *from)
 				retval = 0;
 			}
 		}
+    #else  // UNIX
+    if (retval < 0)
+		{
+			// EAGAIN/EWOULDBLOCK simply means no data is waiting on a nonblocking socket.
+			// GeneralsX @info EWOULDBLOCK == EAGAIN on Linux, so only test it separately when they differ.
+			if ((errno != EAGAIN)
+				#if EAGAIN != EWOULDBLOCK
+				&& (errno != EWOULDBLOCK)
+				#endif
+				)
+			{
+				DEBUG_LOG(("UDP::Read() - recvfrom() failed - errno %d (%s)", errno, strerror(errno)));
+			}
+		}
     #endif
   }
   else
@@ -299,6 +345,20 @@ Int UDP::Read(unsigned char *msg,UnsignedInt len,sockaddr_in *from)
 				retval = -1;
 			} else {
 				retval = 0;
+			}
+		}
+    #else  // UNIX
+    if (retval < 0)
+		{
+			// EAGAIN/EWOULDBLOCK simply means no data is waiting on a nonblocking socket.
+			// GeneralsX @info EWOULDBLOCK == EAGAIN on Linux, so only test it separately when they differ.
+			if ((errno != EAGAIN)
+				#if EAGAIN != EWOULDBLOCK
+				&& (errno != EWOULDBLOCK)
+				#endif
+				)
+			{
+				DEBUG_LOG(("UDP::Read() - recvfrom() failed - errno %d (%s)", errno, strerror(errno)));
 			}
 		}
     #endif
